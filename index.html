@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Gravity Flip</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent;user-select:none}
+html,body{width:100%;height:100%;overflow:hidden;background:#0a0a1a;font-family:'Segoe UI',sans-serif}
+canvas{display:block;position:fixed;top:0;left:0;touch-action:none}
+#hud{position:fixed;top:0;left:0;width:100%;display:flex;justify-content:space-between;padding:14px 20px;pointer-events:none;z-index:5}
+#scoreVal{color:#fff;font-size:clamp(18px,5vw,26px);font-weight:700;text-shadow:0 0 12px #a78bfa}
+#bestVal{color:#a78bfa;font-size:clamp(12px,3vw,15px);font-weight:600;align-self:center}
+#overlay{position:fixed;inset:0;z-index:10;display:flex;flex-direction:column;align-items:center;justify-content:center;background:rgba(10,10,26,0.92)}
+#overlay.hide{display:none}
+.title{font-size:clamp(36px,10vw,70px);font-weight:900;color:#fff;letter-spacing:4px;text-shadow:0 0 40px #a78bfa,0 0 80px #7c3aed;text-align:center;line-height:1.1}
+.sub{color:#a78bfa;letter-spacing:3px;text-transform:uppercase;font-size:clamp(11px,2.8vw,14px);margin-top:10px}
+.divider{width:50px;height:2px;background:linear-gradient(to right,transparent,#7c3aed,transparent);margin:22px auto}
+#resultScore{color:#e0d7ff;font-size:clamp(16px,4vw,22px);font-weight:700;display:none;margin-bottom:4px}
+#resultBest{color:#7c3aed;font-size:clamp(12px,3vw,15px);display:none;margin-bottom:24px}
+#playBtn{background:linear-gradient(135deg,#7c3aed,#a855f7);border:none;color:#fff;font-size:clamp(14px,3.5vw,18px);font-weight:700;padding:14px 52px;border-radius:50px;cursor:pointer;letter-spacing:2px;text-transform:uppercase;box-shadow:0 0 40px rgba(124,58,237,0.5);margin-bottom:20px}
+#playBtn:active{transform:scale(0.96)}
+.hint{font-size:clamp(11px,2.5vw,13px);color:#4b5563;text-align:center;line-height:1.8}
+.hint b{color:#6b7280}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud">
+  <div id="scoreVal">0</div>
+  <div id="bestVal">BEST: 0</div>
+</div>
+<div id="overlay">
+  <div class="title">GRAVITY<br>FLIP</div>
+  <div class="sub">Tap to survive</div>
+  <div class="divider"></div>
+  <div id="resultScore"></div>
+  <div id="resultBest"></div>
+  <button id="playBtn">PLAY</button>
+  <div class="hint"><b>Click / Tap</b> anywhere · <b>Space</b> or <b>↑</b> on keyboard</div>
+</div>
+<script>
+'use strict';
+
+const canvas   = document.getElementById('c');
+const ctx      = canvas.getContext('2d', {alpha:false});
+const overlay  = document.getElementById('overlay');
+const playBtn  = document.getElementById('playBtn');
+const scoreEl  = document.getElementById('scoreVal');
+const bestEl   = document.getElementById('bestVal');
+const resScore = document.getElementById('resultScore');
+const resBest  = document.getElementById('resultBest');
+
+// ── constants ──────────────────────────────────────────────
+const GRAV      = 0.5;
+const FORCE     = 9;
+const GAP_START = 0.40;
+const GAP_MIN   = 0.24;
+const SPD_START = 4.5;
+const SPD_MAX   = 9;
+const SEG_W     = 180;
+const TRAIL     = 20;
+
+// ── state ──────────────────────────────────────────────────
+let W = 300, H = 300, dpr = 1, orbR = 14;
+let state   = 'menu';   // menu | playing | dead
+let score   = 0;
+let best    = 0;
+let paused  = false;
+
+// orb
+let ox = 0, oy = 0, ovy = 0, gravDir = 1;
+
+// tunnel
+let segs = [], lastCx, frame, spd;
+
+// visuals
+let trail = [], parts = [];
+
+// input — ONE boolean, set by event, cleared by update()
+let wantFlip = false;
+
+// ── resize ─────────────────────────────────────────────────
+function resize() {
+  dpr = Math.min(devicePixelRatio||1, 2);
+  W   = innerWidth;
+  H   = innerHeight;
+  canvas.width  = W * dpr;
+  canvas.height = H * dpr;
+  canvas.style.width  = W + 'px';
+  canvas.style.height = H + 'px';
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  orbR = Math.max(10, Math.min(16, W * 0.022));
+}
+
+// ── tunnel segment ─────────────────────────────────────────
+function makeSeg(x, cx) {
+  const gap = H * Math.max(GAP_MIN, GAP_START - score * 0.0003);
+  if (cx === undefined) {
+    const drift = (Math.random()-0.5) * H * 0.18;
+    cx = Math.max(gap*0.6 + orbR*2, Math.min(H - gap*0.6 - orbR*2, lastCx + drift));
+  }
+  lastCx = cx;
+  return { x, w: SEG_W+1, top: cx-gap/2, bot: cx+gap/2, scored: false };
+}
+
+// ── init ───────────────────────────────────────────────────
+function init() {
+  score   = 0;
+  frame   = 0;
+  spd     = SPD_START;
+  ox      = W * 0.2;
+  oy      = H * 0.5;
+  ovy     = 0;
+  gravDir = 1;
+  lastCx  = H * 0.5;
+  trail   = [];
+  parts   = [];
+  wantFlip = false;
+  segs    = [];
+  for (let i=0; i < Math.ceil(W/SEG_W)+4; i++)
+    segs.push(makeSeg(i*SEG_W, i===0 ? H*0.5 : undefined));
+  scoreEl.textContent = '0';
+}
+
+// ── flip (called by input only) ────────────────────────────
+function requestFlip() {
+  if (state !== 'playing' || paused) return;
+  wantFlip = true;
+}
+
+// ── update ─────────────────────────────────────────────────
+function update() {
+  frame++;
+  spd = Math.min(SPD_MAX, SPD_START + frame/400);
+
+  // apply flip exactly once per frame
+  if (wantFlip) {
+    wantFlip = false;
+    gravDir  = -gravDir;
+    ovy      = -FORCE * gravDir;
+    burst(ox, oy, 6);
+  }
+
+  ovy += GRAV * gravDir;
+  ovy  = Math.max(-15, Math.min(15, ovy));
+  oy  += ovy;
+
+  // trail
+  trail.unshift({x:ox, y:oy});
+  if (trail.length > TRAIL) trail.pop();
+
+  // tunnel
+  for (const s of segs) {
+    s.x -= spd;
+    if (ox+orbR > s.x && ox-orbR < s.x+s.w) {
+      if (oy-orbR < s.top || oy+orbR > s.bot) { die(); return; }
+    }
+    if (!s.scored && s.x+s.w < ox) {
+      s.scored = true;
+      score++;
+      scoreEl.textContent = score;
+      if (score > best) { best = score; bestEl.textContent = 'BEST: '+best; }
+    }
+  }
+  while (segs.length && segs[0].x+segs[0].w < -SEG_W) segs.shift();
+  while (segs[segs.length-1].x < W+SEG_W*2)
+    segs.push(makeSeg(segs[segs.length-1].x+SEG_W));
+
+  if (oy-orbR < 0 || oy+orbR > H) { die(); return; }
+
+  // particles
+  for (let i=parts.length-1; i>=0; i--) {
+    const p=parts[i];
+    p.x+=p.vx; p.y+=p.vy; p.vx*=0.95; p.vy*=0.95; p.life-=0.04;
+    if (p.life<=0) parts.splice(i,1);
+  }
+}
+
+// ── death ──────────────────────────────────────────────────
+function die() {
+  if (state !== 'playing') return;
+  state = 'dead';
+  burst(ox, oy, 20);
+  setTimeout(() => {
+    resScore.textContent = 'SCORE  ' + score;
+    resBest.textContent  = 'BEST  '  + best;
+    resScore.style.display = 'block';
+    resBest.style.display  = 'block';
+    playBtn.textContent = 'PLAY AGAIN';
+    overlay.classList.remove('hide');
+    state = 'menu';
+  }, 500);
+}
+
+// ── particles ──────────────────────────────────────────────
+function burst(x, y, n) {
+  for (let i=0; i<n; i++) {
+    const a = Math.random()*Math.PI*2;
+    const s = 1+Math.random()*5;
+    parts.push({x, y, vx:Math.cos(a)*s, vy:Math.sin(a)*s, life:1, r:2+Math.random()*3});
+  }
+}
+
+// ── draw ───────────────────────────────────────────────────
+function draw() {
+  ctx.fillStyle = '#0a0a1a';
+  ctx.fillRect(0,0,W,H);
+
+  if (state === 'menu') return;
+
+  const hue = 250 + (score*0.3)%50;
+
+  for (const s of segs) {
+    ctx.fillStyle = `hsl(${hue},55%,9%)`;
+    ctx.fillRect(s.x, 0, s.w+0.5, s.top);
+    ctx.fillRect(s.x, s.bot, s.w+0.5, H-s.bot);
+    // glow edges
+    const tg = ctx.createLinearGradient(0,s.top-12,0,s.top);
+    tg.addColorStop(0,'rgba(124,58,237,0)');
+    tg.addColorStop(1,'rgba(124,58,237,0.3)');
+    ctx.fillStyle=tg; ctx.fillRect(s.x,s.top-12,s.w,12);
+    const bg = ctx.createLinearGradient(0,s.bot,0,s.bot+12);
+    bg.addColorStop(0,'rgba(124,58,237,0.3)');
+    bg.addColorStop(1,'rgba(124,58,237,0)');
+    ctx.fillStyle=bg; ctx.fillRect(s.x,s.bot,s.w,12);
+    ctx.fillStyle='rgba(139,92,246,0.5)';
+    ctx.fillRect(s.x,s.top-1,s.w,1.5);
+    ctx.fillRect(s.x,s.bot,s.w,1.5);
+  }
+
+  // trail
+  for (let i=trail.length-1; i>=1; i--) {
+    const t=1-i/TRAIL;
+    ctx.beginPath(); ctx.arc(trail[i].x,trail[i].y,Math.max(1,orbR*t*0.6),0,Math.PI*2);
+    ctx.fillStyle=`rgba(167,139,250,${t*0.25})`; ctx.fill();
+  }
+
+  // orb
+  const og=ctx.createRadialGradient(ox,oy,0,ox,oy,orbR*3);
+  og.addColorStop(0,'rgba(167,139,250,0.2)'); og.addColorStop(1,'rgba(124,58,237,0)');
+  ctx.beginPath(); ctx.arc(ox,oy,orbR*3,0,Math.PI*2); ctx.fillStyle=og; ctx.fill();
+
+  const ig=ctx.createRadialGradient(ox-orbR*0.3,oy-orbR*0.3,0,ox,oy,orbR);
+  ig.addColorStop(0,'#fff'); ig.addColorStop(0.4,'#e9d5ff');
+  ig.addColorStop(0.8,'#a78bfa'); ig.addColorStop(1,'#7c3aed');
+  ctx.beginPath(); ctx.arc(ox,oy,orbR,0,Math.PI*2); ctx.fillStyle=ig; ctx.fill();
+
+  // particles
+  for (const p of parts) {
+    ctx.beginPath(); ctx.arc(p.x,p.y,p.r*p.life,0,Math.PI*2);
+    ctx.fillStyle=`rgba(167,139,250,${p.life})`; ctx.fill();
+  }
+}
+
+// ── loop ───────────────────────────────────────────────────
+function loop() {
+  if (state==='playing' && !paused) update();
+  draw();
+  requestAnimationFrame(loop);
+}
+
+// ── INPUT — the only correct solution ──────────────────────
+// click fires exactly once per mouse press (desktop).
+// touchstart fires exactly once per finger-down (mobile).
+// We register BOTH but use wantFlip as a latch so even if
+// both somehow fire, update() only acts on it once per frame.
+
+playBtn.addEventListener('click', e => {
+  e.stopPropagation();
+  overlay.classList.add('hide');
+  init();
+  state = 'playing';
+});
+
+// Game flip — canvas area only (not the overlay)
+canvas.addEventListener('click', () => {
+  requestFlip();
+});
+
+canvas.addEventListener('touchstart', e => {
+  e.preventDefault();   // stop scroll AND stops the subsequent click from firing
+  requestFlip();
+}, { passive: false });
+
+document.addEventListener('keydown', e => {
+  if (e.code==='Space'||e.code==='ArrowUp') {
+    e.preventDefault();
+    if (state==='playing') requestFlip();
+    else if (state==='menu') playBtn.click();
+  }
+});
+
+// ── SDK stub ───────────────────────────────────────────────
+const YTP = window.YouTubePlayables || {
+  onPause:  cb => document.addEventListener('visibilitychange', ()=>{ if(document.hidden) cb(); }),
+  onResume: cb => document.addEventListener('visibilitychange', ()=>{ if(!document.hidden) cb(); }),
+};
+YTP.onPause(()  => { paused=true; });
+YTP.onResume(() => { paused=false; });
+
+// ── boot ───────────────────────────────────────────────────
+resize();
+window.addEventListener('resize', resize);
+loop();
+</script>
+</body>
+</html>
